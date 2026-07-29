@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pixart
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pixart
+  namespace: pixart
+  labels: {app: pixart}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: pixart}
+  template:
+    metadata:
+      labels: {app: pixart}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: rock-5b-plus-2
+      containers:
+      - name: worker
+        image: mojo24x7/fan-backend:sd15-ui-0.1.4
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/sh", "-lc"]
+        args:
+        - "exec /home/rock/venvs/zimgturbo/bin/python3 -u /home/rock/pixart-ax/pixart_service.py\n"
+        env:
+        - {name: PYTHONUNBUFFERED, value: "1"}
+        - {name: TZ, value: Europe/Stockholm}
+        - {name: PATH, value: "/usr/bin/axcl:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+        - {name: LD_LIBRARY_PATH, value: "/usr/lib/axcl:/usr/local/lib:/usr/lib:/lib:/lib/aarch64-linux-gnu"}
+        - {name: PYTHONPATH, value: "/home/rock/venvs/zimgturbo/lib/python3.11/site-packages"}
+        ports:
+        - {containerPort: 8801}
+        securityContext: {privileged: true}
+        startupProbe:
+          httpGet: {path: /health, port: 8801}
+          periodSeconds: 10
+          failureThreshold: 40
+        readinessProbe:
+          httpGet: {path: /health, port: 8801}
+          periodSeconds: 15
+        volumeMounts:
+        - {mountPath: /home/rock/pixart-ax, name: pixart}
+        - {mountPath: /home/rock/venvs/zimgturbo, name: venv}
+        - {mountPath: /usr/lib/axcl, name: axcl-lib}
+        - {mountPath: /usr/bin/axcl, name: axcl-bin}
+        - {mountPath: /dev/axcl_host, name: dev-axcl-host}
+        - {mountPath: /dev/ax_mmb_dev, name: dev-ax-mmb}
+        - {mountPath: /tmp, name: tmp}
+      volumes:
+      - {name: pixart, hostPath: {path: /home/rock/pixart-ax, type: Directory}}
+      - {name: venv, hostPath: {path: /home/rock/venvs/zimgturbo, type: Directory}}
+      - {name: axcl-lib, hostPath: {path: /usr/lib/axcl, type: Directory}}
+      - {name: axcl-bin, hostPath: {path: /usr/bin/axcl, type: Directory}}
+      - {name: dev-axcl-host, hostPath: {path: /dev/axcl_host, type: CharDevice}}
+      - {name: dev-ax-mmb, hostPath: {path: /dev/ax_mmb_dev, type: CharDevice}}
+      - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pixart
+  namespace: pixart
+spec:
+  selector: {app: pixart}
+  ports:
+  - {port: 8801, targetPort: 8801}

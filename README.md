@@ -1,0 +1,167 @@
+# PixArt-Σ 512 on Radxa AICore AX-M1 (AXERA AX8850) — NPU text-to-image
+
+Text-to-image with **PixArt-Sigma 512** running on the **Radxa AICore AX-M1** (AXERA **AX8850**, 24 TOPS, 8 GB) via **Pulsar2**. The DiT + VAE run on the NPU (Pulsar2 `.axmodel`, U16); the **T5-XXL** text encoder runs on the host **CPU as int8 (ONNX Runtime)**.
+
+- **~36 s / 512×512 image** (20 DPM steps, CFG 4.5) on the AX-M1 — vs ~180 s for the same model as RK3588 `rknn` fp16 (**~6.6× faster**).
+- **Clean & photorealistic** — U16 quantization of the PixArt DiT does **not** grain the output (verified across many prompts; unlike Z-Image / SD1.5, which U16 wrecks — see §10).
+- Pipeline: **T5-XXL (CPU int8 ORT)** → **DiT (AX-M1 axmodel, U16)** → **VAE (AX-M1 axmodel, U16)**.
+- Bonus: an **RK3588 `rknn` fp16** variant (DiT+VAE, 512) is included for boards without an AX-M1 (~3 min/image).
+
+> This repo is a **conversion + runtime** for the AX-M1. It does **not** retrain PixArt — it ports the published weights to the AX8850 NPU. See Credits & Licenses.
+
+
+> ### Pre-built models are on Hugging Face
+>
+> **https://huggingface.co/Mojo24x7/PixArt-Sigma-512-AX650**
+>
+> You do **not** need to run the conversion. The `.axmodel` files and the int8 T5
+> encoder are published, so you can go straight to generating images:
+>
+> ```bash
+> pip install -U huggingface_hub axengine onnxruntime transformers diffusers torch pillow numpy
+> hf download Mojo24x7/PixArt-Sigma-512-AX650 --local-dir ./pixart-ax
+> python3 runtime/pixart_full_ax.py --model-dir ./pixart-ax \
+>     --prompt "a photograph of a red apple on a wooden table, soft daylight" \
+>     --steps 20 --cfg 4.5 --out apple.png
+> ```
+>
+> | file | size |
+> |---|---|
+> | `dit.axmodel` | 720 MB |
+> | `vae.axmodel` | 71 MB |
+> | `t5/t5_enc_int8_ext.onnx` + `.data` | 4.77 GB |
+> | `neg_emb.npy`, `neg_mask.npy` | pre-encoded empty negative prompt |
+>
+> The conversion pipeline below is for rebuilding them yourself, changing
+> resolution, or porting a different PixArt checkpoint. Budget **~2 h 22 m** for the
+> DiT build — see §10 on why a whole-transformer Pulsar2 build is so slow.
+
+---
+## 1. Credits & Acknowledgements
+- **PixArt-Σ** (the model) — *Chen et al., "PixArt-Σ: Weak-to-Strong Training of Diffusion Transformer for 4K Text-to-Image Generation", 2024.* Weights: PixArt-alpha. https://github.com/PixArt-alpha/PixArt-sigma
+- **T5-XXL v1.1** text encoder — Google (Raffel et al., "Exploring the Limits of Transfer Learning …", 2020).
+- **SDXL VAE** (AutoencoderKL) — Stability AI.
+- **diffusers / transformers** — Hugging Face.
+- **Pulsar2 + AXCL + axengine** (NPU toolchain/runtime) — **AXERA**. https://huggingface.co/AXERA-TECH
+- **Radxa AICore AX-M1** hardware — Radxa. https://docs.radxa.com/en/aicore/ax-m1
+- **RKNN toolkit** (RK3588 variant) — Rockchip.
+- **This AX-M1 port** (conversion scripts, DepthToSpace un-patchify fix, T5-int8-CPU pipeline, runtime/service) — Rocklabs.
+
+## 2. Licenses
+This repository ships **code** (conversion + runtime scripts) and small sample PNGs. The **converted** `.axmodel` weights are published separately at [Mojo24x7/PixArt-Sigma-512-AX650](https://huggingface.co/Mojo24x7/PixArt-Sigma-512-AX650) and inherit the upstream licences below; the original PyTorch checkpoints are not redistributed. Respect each upstream licence:
+- PixArt-Σ weights: PixArt-α's license (see their repo — research/creative use; check current terms).
+- T5-XXL: Apache-2.0. SDXL VAE: Stability AI license. diffusers/transformers: Apache-2.0.
+- The conversion/runtime code in **this** repo: MIT (Rocklabs), attribution appreciated.
+- If you publish the resulting `.axmodel` files, you inherit the PixArt-Σ + SDXL-VAE + T5 license terms.
+
+## 3. Base models (exact sources)
+Download with `huggingface_hub`:
+- **DiT + scheduler**: `PixArt-alpha/PixArt-Sigma-XL-2-512-MS` (the 512 model).
+- **T5-XXL encoder + SDXL VAE (diffusers layout)**: `PixArt-alpha/pixart_sigma_sdxlvae_T5_diffusers`.
+```
+huggingface-cli download PixArt-alpha/PixArt-Sigma-XL-2-512-MS --local-dir base/PixArt-Sigma-512
+huggingface-cli download PixArt-alpha/pixart_sigma_sdxlvae_T5_diffusers --local-dir base/pixart_t5_vae
+```
+
+## 4. Requirements
+### Hardware / firmware
+- **Radxa AICore AX-M1** (AXERA AX8850, 8 GB) on an RK3588 host (or any AXCL host), **AXCL runtime installed** — `axcl-smi` must work. (Developed on Radxa ROCK 5B+, kernel 6.1.84, AXCL 3.x.)
+- For the RK3588-`rknn` variant instead: RK3588 with **rknpu driver 0.9.8** + `librknnrt` 2.3.x.
+
+### Conversion host (x86, for building the axmodels)
+- **Pulsar2 7.0** (AXERA, Docker image `pulsar2:7.0` — from `AXERA-TECH/Pulsar2` on HF).
+- Python 3.10/3.11 venv: `torch` (CPU), `diffusers`, `transformers`, `onnx`, `onnxruntime`, `onnxsim`, `numpy`, `huggingface_hub`. (For the RK3588 variant: `rknn-toolkit2==2.3.0`.)
+- ≥ 64 GB RAM recommended for the fp32 DiT ONNX export.
+
+### AX-M1 runtime host (to run the model)
+- Python 3.11 venv:
+  ```
+  pip install axengine==0.1.3 onnxruntime transformers diffusers torch pillow numpy
+  ```
+  (`axengine-0.1.3-py3-none-any.whl` is the AXCL python runtime; it ctypes-loads `/usr/lib/axcl`.)
+- The AXCL devices present: `/dev/axcl_host`, `/dev/ax_mmb_dev`, `/usr/lib/axcl`, `/usr/bin/axcl`.
+
+## 5. Repository contents
+```
+README.md                     ← this model card
+conversion/                   ← build the axmodels from the base model (x86 + Pulsar2)
+  pixart_export.py            ← DiT + VAE  →  ONNX (fp32, from diffusers)
+  pixart_ln_fix.py            ← inject affine tensors into affine-less LayerNorms
+  pixart_unpatch_fix.py       ← strip the 6-D Einsum un-patchify tail
+  pixart_d2s_surgery.py       ← re-add un-patchify as Reshape→Transpose→DepthToSpace
+  d2s_test.py                 ← proves DepthToSpace compiles on the AX NPU
+  pixart_calib.py             ← capture real DiT calibration tuples (onnxruntime denoise)
+  pixart_pulsar.json          ← Pulsar2 build config (DiT, U16, NPU3)
+  pixart_vae_pulsar.json      ← Pulsar2 build config (VAE)
+  t5_export_int8.py           ← T5 encoder → ONNX
+  t5_requant_ext.py           ← ORT dynamic int8 quantize (external-data)
+  precompute_neg.py           ← pre-encode the negative prompt once
+  pixart_encode_test.py       ← sanity-check T5 embeddings
+runtime/
+  pixart_full_ax.py           ← self-contained one-shot generate (T5+DiT+VAE)
+  pixart_service.py           ← warm HTTP service (OpenAI/sd15-ui job API :8801)
+  pixart_run_ax.py, pixart_run.py
+deploy/
+  pixart-k8s.yaml             ← k3s Deployment+Service (AX-M1 node)
+  arbiter.py                  ← (optional) single-tenant AX-M1 scaler if sharing the card
+samples/                      ← f1_mountain.png, red_apple.png, starry_flowers.png (on-AX-M1 outputs)
+```
+
+## 6. Quick start — run on your AX-M1 host
+After you have the converted models (`dit.axmodel`, `vae.axmodel`, `t5/t5_enc_int8_ext.onnx` + `.data`, tokenizer) and the runtime venv (§4):
+```
+python runtime/pixart_full_ax.py \
+  --prompt "an F1 race car on a mountain road, snowy peaks, photorealistic" \
+  --dit dit.axmodel --vae vae.axmodel --t5 t5/t5_enc_int8_ext.onnx \
+  --steps 20 --cfg 4.5 --out out.png
+```
+→ ~52 s first image (T5 load), ~36 s warm. DiT+VAE on the AX-M1; T5 on CPU. For repeated use, run `runtime/pixart_service.py` (HTTP :8801) or the k3s `deploy/`.
+
+## 7. Full conversion procedure (reproducible, x86 + Pulsar2 7.0)
+1. **Export DiT + VAE → ONNX** (`pixart_export.py`, CPU fp32). DiT forward wrapped as `m([latent], t, [prompt_embeds], patch_size=2)[0]`; inputs `latent(1,4,64,64)`, `encoder_hidden_states(1,300,4096)`, `timestep(1,)`, `encoder_attention_mask(1,300)`; output `(1,8,64,64)` → take `[:,:4]` (epsilon). (Needs ~24 GB RAM for fp32 → use the 64 GB host.)
+2. **LayerNorm affine fix** (`pixart_ln_fix.py`): PixArt's `norm_final` (+ 56 norms) are affine-less; ONNX `LayerNormalization` requires Scale/Bias → inject ones-scale / zeros-bias (DIM 1152). Otherwise Pulsar2 rejects the empty affine.
+3. **Un-patchify → DepthToSpace** (`pixart_unpatch_fix.py` then `pixart_d2s_surgery.py`): the DiT output head is an Einsum `nhwpqc->nchpwq`. **★ Pulsar2 has no `Einsum` backend, AND the equivalent 6-D `Transpose` is unsupported by the AX NPU (`AxTranspose OpBuildException`).** Replace with `Reshape → 4-D Transpose(0,3,1,2) → DepthToSpace(blocksize=2, mode=DCR)` — mathematically identical, all NPU-supported (verify with `d2s_test.py`). Result `pixart_dit_ax3.onnx` (Einsum=0, DepthToSpace=1).
+4. **Calibration** (`pixart_calib.py`): run an onnxruntime denoise (8 steps, cond+uncond), capture 16 real DiT input tuples → `pixart_dit.tar` (NumpyObject: `sample_k.npy` dicts).
+5. **Pulsar2 build DiT** (`pixart_pulsar.json`, U16, NPU3):
+   ```
+   docker run --rm -v $PWD:/data pulsar2:7.0 pulsar2 build \
+     --input /data/dit_onnx/pixart_dit_ax3.onnx --output_dir /data/pixart_axmodel \
+     --config /data/pixart_pulsar.json --target_hardware AX650
+   ```
+   → `compiled.axmodel` (720 MB) = **dit.axmodel**. (This step is slow, ~2 h — the DiT's attention tiles into ~725 K single-threaded scheduler jobs. For fast/iterative builds, split into subgraphs + parallel-compile; see §10.)
+6. **Pulsar2 build VAE** (`pixart_vae_pulsar.json`) on the VAE-decoder ONNX (64→512) → **vae.axmodel** (71 MB; fast, it's CNN).
+7. **T5 int8** (`t5_export_int8.py` + `t5_requant_ext.py`): export the T5 **encoder** to ONNX → ORT `quantize_dynamic(weight_type=QInt8, use_external_data_format=True)`. **★ `use_external_data_format=True` is mandatory** (a single >2 GB int8 `.onnx` → "Protobuf parsing failed"). Result `t5_enc_int8_ext.onnx` (+ `.data`, ~4.8 GB). Uses the **penultimate** hidden layer (`hidden_states[-2]`) as PixArt expects.
+
+## 8. Runtime details (`runtime/pixart_service.py`)
+Warm service (Flask, sd15-ui-compatible job API on :8801):
+- **DiT + VAE resident on the AX-M1** (axengine `InferenceSession`, loaded once — 8 GB card, zero host RAM).
+- **Negative prompt pre-encoded once** (`precompute_neg.py` → `neg_emb.npy`/`neg_mask.npy`) so T5 only runs on the positive prompt.
+- **T5 lazy**: loaded (ORT int8, 8 threads) on first request (~16 s), kept warm, **auto-unloaded after 5 min idle** → host stays lean.
+- Scheduler: `DPMSolverMultistepScheduler` (linear 1e-4..0.02, epsilon, dpmsolver++, order 2, midpoint), 20 steps, CFG 4.5, VAE scale 0.13025.
+- API: `POST /api/run/txt2img {prompt,seed}` → `{ok,job_id,run_dir}`; `GET /api/jobs/status?job_id`; `/api/runs/inspect?path`; `/api/fs/file?path`; `/health`.
+- Feed helper maps DiT inputs by shape; `encoder_attention_mask` is **int32** for axengine (rknn used int64). VAE input `latent(1,4,64,64)` fp32.
+
+## 9. Sample outputs (all generated ON the AX-M1, unretouched)
+`samples/` — 512×512, 20 DPM steps, CFG 4.5, ~36 s each:
+- `f1_mountain.png` — *"an F1 race car on a mountain road, snowy peaks, photorealistic"*
+- `red_apple.png` — *"a red apple on a wooden table, photorealistic, studio lighting"*
+- `starry_flowers.png` — *"a starry night over a flower meadow, folk-art"*
+
+## 10. Key findings / hardware limits (the useful part for the AXERA/Radxa community)
+- **U16 is clean for the PixArt DiT.** The AX-M1's U16 quantization does *not* grain PixArt output. This is **model-specific** — the same U16 path grains Z-Image and SD1.5 badly. Don't assume "U16 grains diffusion"; test per model.
+- **Pulsar2 op gaps for DiTs:** no `Einsum`; 6-D `Transpose` unsupported on the AX NPU. Un-patchify → `DepthToSpace`. `LayerNorm` needs explicit affine tensors.
+- **Whole-transformer Pulsar2 build is ~2 h** (attention → ~725 K single-threaded scheduler jobs). CNNs (VAE) are fast. For fast/iterative builds, split the DiT into per-block subgraphs + `par_compile` (N processes) — minutes instead of hours.
+- **T5-XXL can NOT go on the RK NPU** (why T5 stays CPU): rknn per-file ceiling 4.294 GB (uint32) → fp16 T5 fails parse, int8 fails init; per-NPU total ≈ 4 GB → 2× halves can't co-reside; and int8 **activation** quant destroys T5 (its position-bias mixes ~±5 with the attention mask's −10000 → int8 scale dominated by −10000 → cosine 0.017 vs ref). ORT `quantize_dynamic` is **weight-only** (activations fp32) → correct. `rkllm` handles multi-GB models but only causal decoders (T5 is seq2seq). ⇒ CPU int8 is the right home for T5. It's a 1×/image encoder, not the bottleneck (DiT runs 40×/image).
+
+## 11. RK3588 `rknn` variant (no AX-M1)
+DiT + VAE converted to `rknn` fp16 (`rknn-toolkit2==2.3.0`) run on the RK3588 NPU (~3 min/image). **Key gotcha: pass `data_format='nchw'` to `rknnlite.inference` for the 4-D latent** (DiT + VAE) — the default NHWC misreads NCHW → black/garbage output.
+
+## 12. Citation
+```
+@misc{pixart_axm1_rocklabs_2026,
+  title  = {PixArt-Sigma 512 on Radxa AICore AX-M1 (AXERA AX8850)},
+  author = {Rocklabs},
+  year   = {2026},
+  note   = {NPU port: Pulsar2 U16 DiT+VAE, CPU int8 T5. Base model: PixArt-alpha/PixArt-Sigma-XL-2-512-MS.}
+}
+```

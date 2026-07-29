@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.axmodel
+*.onnx
+*.onnx.data
+*.gguf
+build/

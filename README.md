@@ -21,8 +21,8 @@ Text-to-image with **PixArt-Sigma 512** running on the **Radxa AICore AX-M1** (A
 > pip install -U huggingface_hub axengine onnxruntime transformers diffusers torch pillow numpy
 > hf download Mojo24x7/PixArt-Sigma-512-AX650 --local-dir ./pixart-ax
 > python3 runtime/pixart_full_ax.py --model-dir ./pixart-ax \
->     --prompt "a photograph of a red apple on a wooden table, soft daylight" \
->     --steps 20 --cfg 4.5 --out apple.png
+>     -p "macro photograph of fresh strawberries with water droplets on dark slate, studio lighting, high detail, photorealistic" \
+>     -o strawberries.png --seed 7
 > ```
 >
 > | file | size |
@@ -41,14 +41,20 @@ Text-to-image with **PixArt-Sigma 512** running on the **Radxa AICore AX-M1** (A
 
 All 512×512, 20 DPM steps, CFG 4.5, ~36 s each. No post-processing, no upscaling.
 
-| | | |
-|:---:|:---:|:---:|
-| ![red apple](samples/red_apple.png) | ![F1 mountain](samples/f1_mountain.png) | ![starry flowers](samples/starry_flowers.png) |
-| *a red apple on a wooden table, photorealistic, studio lighting* | *an F1 race car on a mountain road, snowy peaks, photorealistic* | *a starry night over a flower meadow, folk-art* |
+| ![strawberries](samples/strawberries.png) | ![tabby cat](samples/cat_golden_hour.png) |
+|:---:|:---:|
+| *macro photograph of fresh strawberries with water droplets on dark slate, studio lighting* | *a close-up photograph of a tabby cat in golden hour sunlight, sharp focus on the eyes, soft bokeh* |
+| ![F1 mountain](samples/f1_mountain.png) | ![starry flowers](samples/starry_flowers.png) |
+| *an F1 race car on a mountain road, snowy peaks, photorealistic* | *a starry night over a flower meadow, folk-art* |
 
-Look at the apple's specular highlights and the wood grain: **no graining, no cracked
-texture**. That is the U16 finding in §10 made visible — the same U16 pipeline
-visibly wrecks Z-Image-Turbo and SD1.5 on this hardware.
+Look at the strawberry seed texture and the water droplets: **no graining, no cracked
+texture**. That is the U16 finding in §10 made visible — the same U16 pipeline visibly
+wrecks Z-Image-Turbo and SD1.5 on this hardware.
+
+In fairness: U16 is not artifact-free. Roughly one image in two carries a few
+small isolated colour speckles, most often against flat sky or dark backgrounds.
+They are a world away from the graining that makes Z-Image unusable here, but
+they are visible if you look for them.
 
 ## Usage
 
@@ -60,18 +66,20 @@ hf download Mojo24x7/PixArt-Sigma-512-AX650 --local-dir ./pixart-ax
 
 python3 runtime/pixart_full_ax.py \
     -m ./pixart-ax \
-    -p "a photograph of a red apple on a wooden table, soft daylight" \
-    -o apple.png
+    -p "macro photograph of fresh strawberries with water droplets on dark slate, studio lighting, high detail, photorealistic" \
+    -o strawberries.png --seed 7 --neg-cache
 ```
 
 ```console
-[t5]  8.4s
-[npu] models loaded 12.1s
-  step 20/20  26.08s
-[dit] 26.1s  (1.30s/step)
-[vae] 1.0s
-saved apple.png  (seed 1234, 20 steps, cfg 4.5)
+[t5]  8.2s
+[npu] models loaded 11.1s
+  step 20/20  25.83s
+[dit] 25.8s  (1.29s/step)
+[vae] 1.1s
+saved strawberries.png  (seed 7, 20 steps, cfg 4.5)
 ```
+
+That command reproduces `samples/strawberries.png` in this repository exactly — same prompt, same seed, same 20 steps. If your output matches, your setup is correct.
 
 | flag | default | what |
 |---|---|---|
@@ -106,7 +114,7 @@ no reload, and the T5 encoder is lazily loaded and released after an idle timeou
 ```bash
 python3 runtime/pixart_service.py --model-dir ./pixart-ax --port 8801
 curl -s -X POST localhost:8801/api/run/txt2img -H 'Content-Type: application/json' \
-     -d '{"prompt":"a red apple on a wooden table","steps":20}'
+     -d '{"prompt":"macro photograph of fresh strawberries with water droplets on dark slate","steps":20}'
 ```
 
 ### For comparison
@@ -184,7 +192,7 @@ runtime/
 deploy/
   pixart-k8s.yaml             ← k3s Deployment+Service (AX-M1 node)
   arbiter.py                  ← (optional) single-tenant AX-M1 scaler if sharing the card
-samples/                      ← f1_mountain.png, red_apple.png, starry_flowers.png (on-AX-M1 outputs)
+samples/                      ← strawberries.png, cat_golden_hour.png, f1_mountain.png, starry_flowers.png (on-AX-M1 outputs)
 ```
 
 ## 6. Running it
@@ -218,7 +226,7 @@ Warm service (Flask, sd15-ui-compatible job API on :8801):
 - Feed helper maps DiT inputs by shape; `encoder_attention_mask` is **int32** for axengine (rknn used int64). VAE input `latent(1,4,64,64)` fp32.
 
 ## 9. Sample outputs (all generated ON the AX-M1, unretouched)
-`samples/` — the three images shown at the top of this README, straight off the AX-M1.
+`samples/` — the four images shown at the top of this README, straight off the AX-M1.
 
 ## 10. Key findings / hardware limits (the useful part for the AXERA/Radxa community)
 - **U16 is clean for the PixArt DiT.** The AX-M1's U16 quantization does *not* grain PixArt output. This is **model-specific** — the same U16 path grains Z-Image and SD1.5 badly. Don't assume "U16 grains diffusion"; test per model.

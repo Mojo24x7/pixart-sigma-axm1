@@ -18,7 +18,7 @@ Text-to-image with **PixArt-Sigma 512** running on the **Radxa AICore AX-M1** (A
 > encoder are published, so you can go straight to generating images:
 >
 > ```bash
-> pip install -U huggingface_hub axengine onnxruntime transformers diffusers torch pillow numpy
+> # install the deps first - see Requirements, axengine is NOT on PyPI
 > hf download Mojo24x7/PixArt-Sigma-512-AX650 --local-dir ./pixart-ax
 > python3 runtime/pixart_full_ax.py --model-dir ./pixart-ax \
 >     -p "macro photograph of fresh strawberries with water droplets on dark slate, studio lighting, high detail, photorealistic" \
@@ -59,7 +59,7 @@ they are visible if you look for them.
 ## Usage
 
 ```bash
-pip install -U huggingface_hub axengine onnxruntime transformers diffusers torch pillow numpy
+# deps first - see Requirements above (axengine comes from a GitHub wheel, not PyPI)
 
 # pre-built models — no conversion needed
 hf download Mojo24x7/PixArt-Sigma-512-AX650 --local-dir ./pixart-ax
@@ -152,22 +152,68 @@ huggingface-cli download PixArt-alpha/pixart_sigma_sdxlvae_T5_diffusers --local-
 ```
 
 ## 4. Requirements
-### Hardware / firmware
-- **Radxa AICore AX-M1** (AXERA AX8850, 8 GB) on an RK3588 host (or any AXCL host), **AXCL runtime installed** — `axcl-smi` must work. (Developed on Radxa ROCK 5B+, kernel 6.1.84, AXCL 3.x.)
-- For the RK3588-`rknn` variant instead: RK3588 with **rknpu driver 0.9.8** + `librknnrt` 2.3.x.
 
-### Conversion host (x86, for building the axmodels)
-- **Pulsar2 7.0** (AXERA, Docker image `pulsar2:7.0` — from `AXERA-TECH/Pulsar2` on HF).
-- Python 3.10/3.11 venv: `torch` (CPU), `diffusers`, `transformers`, `onnx`, `onnxruntime`, `onnxsim`, `numpy`, `huggingface_hub`. (For the RK3588 variant: `rknn-toolkit2==2.3.0`.)
-- ≥ 64 GB RAM recommended for the fp32 DiT ONNX export.
+### 4.1 Hardware
 
-### AX-M1 runtime host (to run the model)
-- Python 3.11 venv:
-  ```
-  pip install axengine==0.1.3 onnxruntime transformers diffusers torch pillow numpy
-  ```
-  (`axengine-0.1.3-py3-none-any.whl` is the AXCL python runtime; it ctypes-loads `/usr/lib/axcl`.)
-- The AXCL devices present: `/dev/axcl_host`, `/dev/ax_mmb_dev`, `/usr/lib/axcl`, `/usr/bin/axcl`.
+| | |
+|---|---|
+| accelerator | **AXERA AX650 / AX8850**. Tested on a **Radxa AICore AX-M1** (M.2, 8 GB) |
+| host | any AXCL host with an M.2 slot — tested on a Radxa ROCK 5B+ (RK3588), kernel 6.1.84 |
+| host RAM | **~6 GB free** for the int8 T5 encoder |
+| card memory | ~0.8 GB of the AX-M1's 7 GB usable CMM for DiT + VAE |
+| disk | ~6 GB for the model download |
+
+### 4.2 AXCL host driver — required, and not a pip package
+
+The accelerator needs Radxa's AXCL host stack installed on the host
+([docs](https://docs.radxa.com/en/aicore/ax-m1)). On our board:
+
+```
+axclhost 3.10.2 · axclhost-dkms 3.6.5-1 · axclhost-firmware 3.6.5-1 · task-axclhost 3.6.5-1
+```
+
+Verify before going further — **if this does not work, nothing else will**:
+
+```bash
+axcl-smi                          # must list the AX8850 and its memory
+ls /dev/axcl_host /dev/ax_mmb_dev # both must exist
+ls /usr/lib/axcl/                 # the runtime .so files axengine loads
+```
+
+### 4.3 Python packages
+
+★ **`axengine` is not on PyPI** — `pip install axengine` fails with *No matching
+distribution found*. It is a wheel published on AXERA's GitHub releases, and it is a
+thin ctypes wrapper that loads `/usr/lib/axcl` at runtime, which is why 4.2 has
+to be working first.
+
+```bash
+python3 -V     # 3.11 tested
+
+pip install https://github.com/AXERA-TECH/pyaxengine/releases/download/0.1.3.rc3/axengine-0.1.3-py3-none-any.whl
+pip install onnxruntime transformers diffusers torch pillow numpy huggingface_hub
+```
+
+`torch` is needed only for the scheduler and the RNG; the CPU wheel is fine and no
+CUDA is involved anywhere.
+
+### 4.4 Check the stack before downloading 6 GB
+
+```bash
+python3 -c "import axengine, onnxruntime, torch, diffusers, transformers, PIL, numpy; print('deps OK')"
+python3 -c "from axengine import InferenceSession; print('axengine can reach the card')"
+```
+
+### 4.5 Conversion host — only if you rebuild the models yourself
+
+Not needed to *run* the published models.
+
+- **x86_64** with Docker and **Pulsar2 7.0** (from
+  [AXERA-TECH/Pulsar2](https://huggingface.co/AXERA-TECH/Pulsar2)).
+- **≥ 64 GB RAM** for the fp32 DiT ONNX export.
+- Python 3.10/3.11 with `torch` (CPU), `diffusers`, `transformers`, `onnx`,
+  `onnxruntime`, `onnxsim`, `numpy`, `huggingface_hub`.
+- Budget **~2 h 22 m** for the DiT build — see *Findings* on why.
 
 ## 5. Repository contents
 ```

@@ -37,6 +37,86 @@ Text-to-image with **PixArt-Sigma 512** running on the **Radxa AICore AX-M1** (A
 > DiT build — see §10 on why a whole-transformer Pulsar2 build is so slow.
 
 ---
+## Samples — generated on the AX-M1
+
+All 512×512, 20 DPM steps, CFG 4.5, ~36 s each. No post-processing, no upscaling.
+
+| | | |
+|:---:|:---:|:---:|
+| ![red apple](samples/red_apple.png) | ![F1 mountain](samples/f1_mountain.png) | ![starry flowers](samples/starry_flowers.png) |
+| *a red apple on a wooden table, photorealistic, studio lighting* | *an F1 race car on a mountain road, snowy peaks, photorealistic* | *a starry night over a flower meadow, folk-art* |
+
+Look at the apple's specular highlights and the wood grain: **no graining, no cracked
+texture**. That is the U16 finding in §10 made visible — the same U16 pipeline
+visibly wrecks Z-Image-Turbo and SD1.5 on this hardware.
+
+## Usage
+
+```bash
+pip install -U huggingface_hub axengine onnxruntime transformers diffusers torch pillow numpy
+
+# pre-built models — no conversion needed
+hf download Mojo24x7/PixArt-Sigma-512-AX650 --local-dir ./pixart-ax
+
+python3 runtime/pixart_full_ax.py \
+    -m ./pixart-ax \
+    -p "a photograph of a red apple on a wooden table, soft daylight" \
+    -o apple.png
+```
+
+```console
+[t5]  8.4s
+[npu] models loaded 12.1s
+  step 20/20  26.08s
+[dit] 26.1s  (1.30s/step)
+[vae] 1.0s
+saved apple.png  (seed 1234, 20 steps, cfg 4.5)
+```
+
+| flag | default | what |
+|---|---|---|
+| `-m`, `--model-dir` | `.` | directory with `dit.axmodel`, `vae.axmodel`, `t5/` |
+| `-p`, `--prompt` | *required* | what to generate |
+| `-n`, `--negative` | cartoon, blurry, … | negative prompt |
+| `-o`, `--out` | `out.png` | output file |
+| `-s`, `--steps` | `20` | denoise steps — each costs ~1.3 s |
+| `-c`, `--cfg` | `4.5` | guidance scale |
+| `--seed` | `1234` | `-1` for random |
+| `--neg-cache` | off | use the pre-encoded empty negative and **skip one T5 pass (−8.5 s)** |
+| `--threads` | `8` | CPU threads for T5 |
+
+### Timing, measured
+
+| stage | where | time | notes |
+|---|---|---|---|
+| T5-XXL int8 encode | host CPU, 8 threads | **8.5 s** | per prompt; `--neg-cache` avoids a second pass |
+| model load | AX-M1 | 12 s | **once** — amortised by the service below |
+| **DiT denoise, 20 steps** | **AX-M1 NPU** | **26.1 s** | 1.30 s/step; 2 DiT calls per step for CFG = 40 invocations |
+| VAE decode 64→512 | AX-M1 NPU | 1.0 s | |
+| **total, cold** | | **~47 s** | |
+| **total, warm** (models resident) | | **~36 s** | |
+
+Steps scale linearly at ~1.3 s each: `-s 10` ≈ 13 s of denoise, `-s 30` ≈ 39 s.
+20 is the quality/speed knee for this model.
+
+For anything interactive use **`runtime/pixart_service.py`**, which loads all three
+models once and serves over HTTP — every request after the first is then ~36 s with
+no reload, and the T5 encoder is lazily loaded and released after an idle timeout.
+
+```bash
+python3 runtime/pixart_service.py --model-dir ./pixart-ax --port 8801
+curl -s -X POST localhost:8801/api/run/txt2img -H 'Content-Type: application/json' \
+     -d '{"prompt":"a red apple on a wooden table","steps":20}'
+```
+
+### For comparison
+
+| target | per image | note |
+|---|---|---|
+| **AX-M1 (AX8850), this repo** | **~36 s** | DiT + VAE on the NPU |
+| RK3588 NPU, `rknn` fp16 (`runtime/pixart_run.py`) | ~180 s | same model, **6.6× slower** |
+
+---
 ## 1. Credits & Acknowledgements
 - **PixArt-Σ** (the model) — *Chen et al., "PixArt-Σ: Weak-to-Strong Training of Diffusion Transformer for 4K Text-to-Image Generation", 2024.* Weights: PixArt-alpha. https://github.com/PixArt-alpha/PixArt-sigma
 - **T5-XXL v1.1** text encoder — Google (Raffel et al., "Exploring the Limits of Transfer Learning …", 2020).
@@ -107,15 +187,11 @@ deploy/
 samples/                      ← f1_mountain.png, red_apple.png, starry_flowers.png (on-AX-M1 outputs)
 ```
 
-## 6. Quick start — run on your AX-M1 host
-After you have the converted models (`dit.axmodel`, `vae.axmodel`, `t5/t5_enc_int8_ext.onnx` + `.data`, tokenizer) and the runtime venv (§4):
-```
-python runtime/pixart_full_ax.py \
-  --prompt "an F1 race car on a mountain road, snowy peaks, photorealistic" \
-  --dit dit.axmodel --vae vae.axmodel --t5 t5/t5_enc_int8_ext.onnx \
-  --steps 20 --cfg 4.5 --out out.png
-```
-→ ~52 s first image (T5 load), ~36 s warm. DiT+VAE on the AX-M1; T5 on CPU. For repeated use, run `runtime/pixart_service.py` (HTTP :8801) or the k3s `deploy/`.
+## 6. Running it
+See **[Usage](#usage)** at the top for the command, every flag, and measured
+per-stage timings. In short: `runtime/pixart_full_ax.py -m <dir> -p "<prompt>"`
+for one image, `runtime/pixart_service.py` for a warm HTTP service that loads the
+models once, or `deploy/pixart-k8s.yaml` for k3s.
 
 ## 7. Full conversion procedure (reproducible, x86 + Pulsar2 7.0)
 1. **Export DiT + VAE → ONNX** (`pixart_export.py`, CPU fp32). DiT forward wrapped as `m([latent], t, [prompt_embeds], patch_size=2)[0]`; inputs `latent(1,4,64,64)`, `encoder_hidden_states(1,300,4096)`, `timestep(1,)`, `encoder_attention_mask(1,300)`; output `(1,8,64,64)` → take `[:,:4]` (epsilon). (Needs ~24 GB RAM for fp32 → use the 64 GB host.)
@@ -142,10 +218,7 @@ Warm service (Flask, sd15-ui-compatible job API on :8801):
 - Feed helper maps DiT inputs by shape; `encoder_attention_mask` is **int32** for axengine (rknn used int64). VAE input `latent(1,4,64,64)` fp32.
 
 ## 9. Sample outputs (all generated ON the AX-M1, unretouched)
-`samples/` — 512×512, 20 DPM steps, CFG 4.5, ~36 s each:
-- `f1_mountain.png` — *"an F1 race car on a mountain road, snowy peaks, photorealistic"*
-- `red_apple.png` — *"a red apple on a wooden table, photorealistic, studio lighting"*
-- `starry_flowers.png` — *"a starry night over a flower meadow, folk-art"*
+`samples/` — the three images shown at the top of this README, straight off the AX-M1.
 
 ## 10. Key findings / hardware limits (the useful part for the AXERA/Radxa community)
 - **U16 is clean for the PixArt DiT.** The AX-M1's U16 quantization does *not* grain PixArt output. This is **model-specific** — the same U16 path grains Z-Image and SD1.5 badly. Don't assume "U16 grains diffusion"; test per model.
